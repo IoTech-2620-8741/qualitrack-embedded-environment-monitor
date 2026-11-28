@@ -12,10 +12,12 @@
  * | MS01 | Air quality in ppm after a 30-second calibration in clean air, classified every second |
  * | MS02 | Motion detected by interrupt |
  * | MS03 | RGB LED: blue calibrating, green NORMAL, yellow WARNING, red CRITICAL, purple sensor fault |
+ * | Alarm | Intrusion alarm: while the PIR detects motion in the dark, a fire-truck siren and a blinking red LED |
  * | MS04 | One beep on WARNING and a beep every two seconds while CRITICAL |
  * | MS05 | Air quality sent when the state changes and every minute; motion sent on every change |
  * | Light | Luminosity of the room (BH1750), the moving average of its last 10 samples, sent with the air quality |
- * | Light | Motion watch: with the lights on (50 lux or more) the PIR is ignored; in the dark a motion is sent and beeps |
+ * | Light | Motion watch: with the lights on (50 lux or more) the PIR is ignored; in the dark a motion is sent and sounds |
+ * |       | the intrusion alarm until the PIR stops detecting |
  * | MS14 | Sign-in with the identifier and the API key of the node |
  * | MS15 | Air quality profile read from the Edge every five minutes and applied |
  *
@@ -165,6 +167,7 @@ public:
         appendSensorToScheduler(this, EVALUATE_EVENT, AIR_QUALITY_EVALUATION_INTERVAL_MS);       // Classify the latest sample every second.
         appendSensorToScheduler(this, REPORT_EVENT, AIR_QUALITY_REPORT_INTERVAL_MS);        // Send the air quality and the light every minute.
         appendSensorToScheduler(this, ALARM_REPEAT_EVENT, CRITICAL_ALARM_REPEAT_INTERVAL_MS);   // Beep every two seconds while CRITICAL.
+        appendSensorToScheduler(this, SIREN_EVENT, SIREN_STEP_INTERVAL_MS);                     // Siren steps of the intrusion alarm.
         initializeAsynchronousEngine(QUEUE_LENGTH);
         Serial.println("[EnvironmentMonitor] Calibrating the MQ-135 in clean air for 30 seconds");
     }
@@ -185,6 +188,9 @@ public:
                 break;
             case ALARM_REPEAT_EVENT:
                 if (calibrated && !faulted && state == State::Critical) playTone(2000, 500);
+                break;
+            case SIREN_EVENT:
+                if (intrusionAlarm) soundSiren();
                 break;
             case PassiveInfraredSensor::MOTION_DETECTED_EVENT_IDENTIFIER: onMotion(true); break;
             case PassiveInfraredSensor::MOTION_STOPPED_EVENT_IDENTIFIER: onMotion(false); break;
@@ -274,6 +280,18 @@ private:
     static constexpr unsigned long AIR_QUALITY_EVALUATION_INTERVAL_MS = 1000;
     static constexpr unsigned long AIR_QUALITY_REPORT_INTERVAL_MS = 60000;
     static constexpr unsigned long CRITICAL_ALARM_REPEAT_INTERVAL_MS = 2000;
+    static constexpr unsigned long SIREN_STEP_INTERVAL_MS = 100; // One step of the siren per sampler tick.
+    //@}
+
+    /** @name Siren of the intrusion alarm: a fire-truck wail */
+    //@{
+    static constexpr int SIREN_LOW_FREQUENCY_HZ = 600;
+    static constexpr int SIREN_HIGH_FREQUENCY_HZ = 1500;
+    static constexpr unsigned int SIREN_STEPS_PER_SWEEP = 10; // The pitch rises in one second and falls in the next.
+    static constexpr unsigned int SIREN_STEPS_PER_BLINK = 5;  // The red LED changes every half second.
+    // Each tone ends a little before the next step: the ESP32 plays tones one after another from a queue that only
+    // noTone() empties, so tones as long as a step would pile up and the siren would go on after the motion.
+    static constexpr unsigned long SIREN_TONE_DURATION_MS = SIREN_STEP_INTERVAL_MS - 2;
     //@}
 
     /** @name Network operation intervals (milliseconds) */
@@ -291,7 +309,7 @@ private:
     static constexpr int LIGHT_SENSOR_IDENTIFIER = 0x23; // Source of the BH1750 events (it has no signal pin).
     static constexpr size_t LIGHT_AVERAGE_WINDOW = 10;   // Light samples in the moving average, one per second.
     static constexpr float LIGHTS_ON_THRESHOLD_IN_LUX = 50; // From this light on the room is lit and the PIR is ignored.
-    static constexpr int EVALUATE_EVENT = 1000, REPORT_EVENT = 1001, ALARM_REPEAT_EVENT = 1002;
+    static constexpr int EVALUATE_EVENT = 1000, REPORT_EVENT = 1001, ALARM_REPEAT_EVENT = 1002, SIREN_EVENT = 1003;
     static constexpr int SET_NORMAL_MINIMUM = 2000, SET_NORMAL_MAXIMUM = 2001, SET_CRITICAL_MINIMUM = 2002,
                          SET_CRITICAL_MAXIMUM = 2003, APPLY_PROFILE = 2004;
     static constexpr int32_t NO_LIMIT = INT32_MIN;
@@ -310,6 +328,8 @@ private:
     State state = State::Normal;
     bool calibrated = false, faulted = false, lightFaulted = false;
     bool motionWatchArmed = true; // Armed until the BH1750 sees the lights on, and whenever it cannot see.
+    bool intrusionAlarm = false;  // Sounding from a motion in the dark until the PIR stops detecting.
+    unsigned int sirenStep = 0;
     float cleanAirResistance = 0, lastPpm = 0, lastLux = NAN;
     float lightSamples[LIGHT_AVERAGE_WINDOW]{};
     size_t lightSampleCount = 0, nextLightSample = 0;
@@ -405,7 +425,7 @@ private:
             return;
         }
         faulted = fault;
-        if (fault) alarmBuzzer.handle(Buzzer::TURN_OFF_COMMAND); // A faulted MQ-135 must not keep the alarm sounding.
+        if (fault) silenceAirQualityAlarm(); // A faulted MQ-135 must not keep the alarm sounding.
         Serial.printf("[EnvironmentMonitor] MQ-135 %s\n", fault ? "fault" : "recovered");
         showState();
     }
@@ -417,14 +437,16 @@ private:
                       NAMES[static_cast<int>(state)], NAMES[static_cast<int>(next)]);
         state = next;
         showState();
-        if (faulted) alarmBuzzer.handle(Buzzer::TURN_OFF_COMMAND);
+        if (faulted) silenceAirQualityAlarm();
         else if (state == State::Warning) playTone(1000, 200);
         else if (state == State::Critical) playTone(2000, 500);
-        else alarmBuzzer.handle(Buzzer::TURN_OFF_COMMAND);
+        else silenceAirQualityAlarm();
         return true;
     }
 
+    /** @brief Shows the state of the air quality, unless the intrusion alarm holds the LED. */
     void showState() {
+        if (intrusionAlarm) return; // Shown again when the alarm ends.
         if (faulted) showColor(RgbLed::PURPLE);
         else if (!calibrated) showColor(RgbLed::BLUE);
         else if (state == State::Critical) showColor(RgbLed::RED);
@@ -437,9 +459,15 @@ private:
         stateLed.handle(RgbLed::SET_COLOR_COMMAND);
     }
 
+    /** @brief A beep of the air quality alarm; the siren of the intrusion alarm silences them. */
     void playTone(int frequencyInHertz, unsigned long durationInMilliseconds) {
+        if (intrusionAlarm) return;
         alarmBuzzer.setTone(frequencyInHertz, durationInMilliseconds);
         alarmBuzzer.handle(Buzzer::PLAY_TONE_COMMAND);
+    }
+
+    void silenceAirQualityAlarm() {
+        if (!intrusionAlarm) alarmBuzzer.handle(Buzzer::TURN_OFF_COMMAND);
     }
 
     /**
@@ -457,8 +485,8 @@ private:
 
     /**
      * @brief Rule of the motion watch: with the lights on, people are expected in the room, so the PIR is ignored; in
-     * the dark the PIR is armed, and a motion is sent to the Edge and beeps once (a long, high tone, unlike the air
-     * quality alarm). The light comes from the BH1750 state (LIGHTS_ON_THRESHOLD_IN_LUX); with no BH1750 the PIR is armed.
+     * the dark the PIR is armed, and a motion is sent to the Edge and sounds the intrusion alarm. The light comes from
+     * the BH1750 state (LIGHTS_ON_THRESHOLD_IN_LUX); with no BH1750 the PIR is armed.
      */
     void armMotionWatch(bool armed) {
         if (armed == motionWatchArmed) return;
@@ -467,12 +495,51 @@ private:
     }
 
     void onMotion(bool detected) {
-        if (!motionWatchArmed) {
+        // An alarm that started in the dark goes on until the PIR stops detecting, even if the lights are turned on.
+        if (!motionWatchArmed && !intrusionAlarm) {
             Serial.printf("[EnvironmentMonitor] Motion %s ignored: the lights are on\n", detected ? "detected" : "stopped");
             return;
         }
-        if (detected) playTone(3000, 1000);
+        if (detected) startIntrusionAlarm();
+        else stopIntrusionAlarm();
         sendMotion(detected);
+    }
+
+    /**
+     * @brief Intrusion alarm: a fire-truck siren and a blinking red LED while the PIR detects motion, loud enough for
+     * the people in charge to notice that someone came in. It silences the beeps of the air quality alarm meanwhile.
+     */
+    void startIntrusionAlarm() {
+        if (intrusionAlarm) return;
+        intrusionAlarm = true;
+        sirenStep = 0;
+        Serial.println("[EnvironmentMonitor] Intrusion alarm: motion in the dark");
+        showColor(RgbLed::RED);
+        soundSiren();
+    }
+
+    void stopIntrusionAlarm() {
+        if (!intrusionAlarm) return;
+        intrusionAlarm = false;
+        alarmBuzzer.handle(Buzzer::TURN_OFF_COMMAND);
+        Serial.println("[EnvironmentMonitor] Intrusion alarm off: no more motion");
+        showState(); // The LED shows the air quality again; a CRITICAL state beeps again within two seconds.
+    }
+
+    /**
+     * @brief One step of the siren, every 100 ms: the pitch rises from 600 to 1500 Hz in one second and falls back in
+     * the next, and the red LED turns on and off every half second.
+     */
+    void soundSiren() {
+        const unsigned int index = sirenStep++;
+        const unsigned int step = index % (2 * SIREN_STEPS_PER_SWEEP);
+        const unsigned int rise = step <= SIREN_STEPS_PER_SWEEP ? step : 2 * SIREN_STEPS_PER_SWEEP - step;
+        const int frequency = SIREN_LOW_FREQUENCY_HZ
+                              + (SIREN_HIGH_FREQUENCY_HZ - SIREN_LOW_FREQUENCY_HZ) * static_cast<int>(rise)
+                                    / static_cast<int>(SIREN_STEPS_PER_SWEEP);
+        alarmBuzzer.setTone(frequency, SIREN_TONE_DURATION_MS);
+        alarmBuzzer.handle(Buzzer::PLAY_TONE_COMMAND);
+        if (index != 0 && index % SIREN_STEPS_PER_BLINK == 0) stateLed.handle(RgbLed::TOGGLE_LED_COMMAND);
     }
 
     void sendMotion(bool detected) {
