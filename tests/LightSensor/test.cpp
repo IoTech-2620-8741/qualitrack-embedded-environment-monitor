@@ -118,8 +118,8 @@ void withTheLightsOnMotionIsIgnored() {
     assert(harness.logged("Motion detected ignored: the lights are on"));
 }
 
-/** @brief In the dark the PIR is armed: a motion is sent to the Edge and beeps once with a long, high tone. */
-void inTheDarkMotionIsSentAndBeeps() {
+/** @brief In the dark the PIR is armed: a motion is sent to the Edge and sounds the intrusion alarm until it ends. */
+void inTheDarkMotionIsSentAndSoundsTheAlarm() {
     EnvironmentMonitorHarness harness;
     harness.setLuminosityInLux(5);
     harness.calibrateInCleanAir();
@@ -127,12 +127,12 @@ void inTheDarkMotionIsSentAndBeeps() {
 
     harness.setMotion(true);
     assert(takeTheOnlyReading(harness)["motion"] == true);
-    assert(fakeToneCall.pin == BUZZER_PIN && fakeToneCall.frequency == 3000 && fakeToneCall.duration == 1000);
+    assert(fakeToneCall.pin == BUZZER_PIN && fakeToneCall.frequency == 600); // The first step of the siren.
 
-    fakeToneCalled = false;
+    fakeNoToneCalled = false;
     harness.setMotion(false);
     assert(takeTheOnlyReading(harness)["motion"] == false);
-    assert(!fakeToneCalled); // Only a detection beeps.
+    assert(fakeNoToneCalled); // The end of the motion stops the siren.
 }
 
 /** @brief Turning the lights off arms the PIR within a second, and turning them on turns it off again. */
@@ -189,7 +189,7 @@ int main() {
     RUN_TEST(aFaultyLightSensorStopsOnlyTheLuminosity);
     RUN_TEST(aMissingLightSensorIsFoundWhenConnected);
     RUN_TEST(withTheLightsOnMotionIsIgnored);
-    RUN_TEST(inTheDarkMotionIsSentAndBeeps);
+    RUN_TEST(inTheDarkMotionIsSentAndSoundsTheAlarm);
     RUN_TEST(theLightsSwitchTheMotionWatch);
     RUN_TEST(aFaultyLightSensorArmsTheMotionWatch);
     RUN_TEST(withoutALightSensorMotionIsWatched);

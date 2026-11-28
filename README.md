@@ -15,11 +15,12 @@ v1.3.0, and it runs on the ESP32 DevKit v1 and in the [Wokwi](https://wokwi.com)
 |-------|----------------|
 | MS01 | Read the air quality (MQ-135) in ppm, after a 30-second calibration in clean air, and classify it every second |
 | MS02 | Detect motion in the environment (PIR) by interrupt |
-| MS03 | Show the state of the environment on the RGB LED: blue while calibrating, green NORMAL, yellow WARNING, red CRITICAL, purple sensor fault |
+| MS03 | Show the state of the environment on the RGB LED: blue while calibrating, green NORMAL, yellow WARNING, red CRITICAL, purple sensor fault, blinking red intrusion |
 | MS04 | Beep once when the environment enters WARNING and every two seconds while it is CRITICAL |
 | MS05 | Send the air quality to the Edge API when the state changes and every minute, and the motion on every change |
 | Light | Read the luminosity of the room (BH1750) as the moving average of its last 10 samples and send it with the air quality |
-| Light | Watch the motion only in the dark: with the lights on the PIR is ignored; in the dark a motion is sent to the Edge and beeps |
+| Light | Watch the motion only in the dark: with the lights on the PIR is ignored; in the dark a motion is sent to the Edge and sounds the intrusion alarm |
+| Alarm | Intrusion alarm: while the PIR detects motion in the dark, a fire-truck siren and a blinking red LED |
 | MS14 | Check its identifier and API key with the Edge API (sign-in) when it reaches the Edge, and send the key in every request |
 | MS15 | Read its environmental profile (thresholds and version) from the Edge API every five minutes and apply it |
 | US66 | Let the operational staff recognize the state of the environment from the device |
@@ -71,10 +72,21 @@ sensor up again once a minute and sends the luminosity again once it answers. Li
 the node silences the alarm and sends only the luminosity.
 
 The light also drives the **motion watch**. With the lights on (50 lux or more, the threshold of the BH1750 state)
-people are expected in the room, so the PIR is ignored: no motion reading and no beep. In the dark the PIR is armed,
-and a motion is sent to the Edge at once and beeps once (3 kHz for one second, unlike the air quality alarm); the end
-of the motion is sent too. The watch follows the BH1750 within a second of a change of light. While the BH1750 fails
-or is missing, the room is watched as if it were dark, so no intrusion goes unnoticed.
+people are expected in the room, so the PIR is ignored: no motion reading and no alarm. In the dark the PIR is armed,
+and a motion is sent to the Edge at once and starts the **intrusion alarm**, so the people in charge notice that
+someone came in:
+
+- The buzzer sounds a fire-truck siren: the pitch rises from 600 to 1500 Hz in one second and falls back in the next,
+  in steps of 100 ms, without a pause.
+- The LED blinks red, on and off every half second.
+- Both last until the PIR stops detecting (on the HC-SR501, its time knob), even if the lights are turned on
+  meanwhile. Then the end of the motion is sent, the buzzer stops and the LED shows the air quality again.
+- While the siren sounds it silences the beeps of the air quality alarm; a CRITICAL environment beeps again within two
+  seconds of the end of the alarm.
+
+The watch follows the BH1750 within a second of a change of light. While the BH1750 fails or is missing, the room is
+watched as if it were dark, so no intrusion goes unnoticed. The siren needs a passive buzzer, which plays the tones it
+is given, as in Wokwi.
 
 Notes on the framework v1.3.0:
 
@@ -82,6 +94,9 @@ Notes on the framework v1.3.0:
   rejects, so the node writes the fields of each reading with a `JsonTelemetryWriter` and posts them with
   `sendRequest()`. The client sends only the `Authorization`
   header, so the API key goes as a Bearer token, which the Edge accepts since ADR-0018.
+- `HttpGatewayClient` keeps only 511 bytes of a response, and the configuration of an environment with the air quality
+  and luminosity thresholds is longer (589 bytes from an Edge in development, which indents its JSON), so the node
+  reads it with the `HTTPClient` of the ESP32 core and the same Bearer token.
 - The `GasSensor` raises `DATA_READ` only when Rs/R0 changes by more than 0.05 (an absolute step, about a fifth of the
   ppm value near 800 ppm). The device takes R0 from the sample that ends the calibration and classifies the latest
   sample every second with the MQ-135 curve, so it does not miss a change of state.
@@ -148,7 +163,8 @@ What to expect:
   then turns green.
 - Wokwi simulates an MQ-2 module, whose curve differs from the MQ-135 curve of the firmware, so the ppm of the slider
   and the ppm the node reads differ (about 720 ppm on the slider gives WARNING, and about 880 ppm CRITICAL).
-- Click the PIR sensor and then **Simulate motion** to send a motion change.
+- Click the PIR sensor and then **Simulate motion**: with the BH1750 slider below 50 lux the siren sounds and the
+  LED blinks red until the PIR stops detecting, about five seconds later; with 50 lux or more the motion is ignored.
 - Move the slider of the BH1750: the luminosity of the readings follows it over about 10 seconds (the average of 10
   samples) and goes with the next reading, at most a minute later.
 - The simulator reaches the internet through `Wokwi-GUEST` but not a local network, so the requests to the Edge fail
@@ -159,16 +175,17 @@ What to expect:
 
 The host tests compile the real `EnvironmentMonitor.ino`, unchanged, on a computer, with the classes of the Modest IoT
 Nano Framework v1.3.0 and its host fakes. The framework tests each of its classes alone, so its fakes do not run
-FreeRTOS; `tests/fakes` adds what a whole sketch needs: working queues, tasks and timer, `Serial`, and an NTP clock the
-tests control. The tests check what the node does from the outside: the LED, the buzzer, the readings it queues and the
+FreeRTOS; `tests/fakes` adds what a whole sketch needs: working queues, tasks and timer, `Serial`, an NTP clock the
+tests control, and an `HTTPClient` whose GET answers the body the test sets. The tests check what the node does from the outside: the LED, the buzzer, the readings it queues and the
 requests it sends to the Edge.
 
 | Suite | Stories | What it checks |
 |-------|---------|----------------|
 | `tests/AirQualityAlarm` | MS01, MS03, MS04 | Calibration, states, the 20 ppm margin, LED colors and beeps |
 | `tests/EdgeReadings` | MS02, MS05 | JSON of the readings, when they are sent, motion, NTP clock, posting and 401 |
-| `tests/EdgeConfiguration` | MS14, MS15 | Bearer key, sign-in, valid and invalid profiles, retry intervals |
+| `tests/EdgeConfiguration` | MS14, MS15 | Bearer key, sign-in, valid, long and invalid profiles, retry intervals |
 | `tests/LightSensor` | Light | Luminosity in the readings, the 10-sample average, a BH1750 that fails or is missing, and the motion watch |
+| `tests/IntrusionAlarm` | Alarm | The siren steps, the blinking red LED, the end with the motion, the lights turned on during it, and the air quality alarm it silences |
 
 Run them from the root of the repository; they need g++ with C++17, git and curl:
 

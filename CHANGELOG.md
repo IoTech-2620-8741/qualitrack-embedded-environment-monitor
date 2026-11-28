@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-11-28
+
+A motion in the dark now sounds an intrusion alarm, a siren and a blinking red LED, instead of a single beep, and
+the node applies the profiles with luminosity thresholds. The readings sent to the Edge and the Edge API are the
+same as in 1.1.0.
+
+### Added
+
+- Intrusion alarm: a motion in the dark sounds a fire-truck siren on the buzzer (600 to 1500 Hz and back every two
+  seconds, in steps of 100 ms) and blinks the LED red every half second, until the PIR stops detecting, even if the
+  lights are turned on meanwhile. Then the LED shows the air quality again. It replaces the single 3 kHz beep of a
+  motion, and it silences the beeps of the air quality alarm while it sounds (#16).
+
+### Fixed
+
+- The node applies the profile of an environment that has luminosity thresholds. The `HttpGatewayClient` of the
+  framework keeps 511 bytes of a response and that configuration is longer (589 bytes from an Edge in development), so
+  the JSON was cut and the node kept its default air quality limits without a message. It now reads the configuration
+  with the `HTTPClient` of the ESP32 core, as the Container Monitor does, and says on the serial monitor why a
+  configuration was not applied (#15).
+
 ## [1.1.0] - 2026-11-26
 
 The node measures the light of the room with a BH1750, watches motion only in the dark, runs on the Modest IoT Nano
