@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Intrusion alarm: a motion in the dark sounds a fire-truck siren on the buzzer (600 to 1500 Hz and back every two
+  seconds, in steps of 100 ms) and blinks the LED red every half second, until the PIR stops detecting, even if the
+  lights are turned on meanwhile. Then the LED shows the air quality again. It replaces the single 3 kHz beep of a
+  motion, and it silences the beeps of the air quality alarm while it sounds (#16).
+
 ### Fixed
 
 - The node applies the profile of an environment that has luminosity thresholds. The `HttpGatewayClient` of the

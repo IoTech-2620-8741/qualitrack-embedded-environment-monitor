@@ -33,7 +33,7 @@ public:
 };
 
 /** @brief Color shown by the RGB LED of the node. */
-enum class LedColor { Blue, Green, Yellow, Red, Purple, Other };
+enum class LedColor { Off, Blue, Green, Yellow, Red, Purple, Other };
 
 /** @brief UTC time of every reading in the tests: 2026-11-13T15:00:00Z. */
 constexpr uint32_t OBSERVATION_TIME = 1794582000u;
@@ -138,6 +138,7 @@ public:
     /** @return The color the RGB LED shows. */
     LedColor ledColor() const {
         const int red = fakePwm[LED_RED_PIN], green = fakePwm[LED_GREEN_PIN], blue = fakePwm[LED_BLUE_PIN];
+        if (red == 0 && green == 0 && blue == 0) return LedColor::Off;
         if (red == 0 && green == 0 && blue == 255) return LedColor::Blue;
         if (red == 0 && green == 255 && blue == 0) return LedColor::Green;
         if (red == 255 && green == 255 && blue == 0) return LedColor::Yellow;
