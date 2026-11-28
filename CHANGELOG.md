@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-11-28
+
+A motion in the dark now sounds an intrusion alarm, a siren and a blinking red LED, instead of a single beep, and
+the node applies the profiles with luminosity thresholds. The readings sent to the Edge and the Edge API are the
+same as in 1.1.0.
+
 ### Added
 
 - Intrusion alarm: a motion in the dark sounds a fire-truck siren on the buzzer (600 to 1500 Hz and back every two
