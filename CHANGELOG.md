@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-01
+
+The version of the final delivery of QualiTrack. A major version by decision of the team: the firmware, the Wokwi
+simulation, the readings sent to the Edge and the Edge API are the same as in 1.2.0.
+
+### Changed
+
+- Release: version 2.0.0 marks the final delivery of the Environment Monitor; nothing changes since 1.2.0.
+
 ## [1.2.0] - 2026-11-28
 
 A motion in the dark now sounds an intrusion alarm, a siren and a blinking red LED, instead of a single beep, and
