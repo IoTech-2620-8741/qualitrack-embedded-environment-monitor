@@ -10,7 +10,9 @@
  *   `flask --app app devices register <DEVICE_ID> ENVIRONMENTAL_DEVICE`.
  * - `DEVICE_API_KEY` is the key that command printed once. Never commit a real key.
  * - `MQTT_USERNAME` and `MQTT_PASSWORD` are the `qualitrack-node` account of the MQTT broker of the station, created with
- *   `mosquitto_passwd` (Edge README); the node connects with its `DEVICE_ID` as client id. Leave `MQTT_BROKER_HOST`
+ *   `mosquitto_passwd` (Edge README); the node connects with its `DEVICE_ID` as client id. Set `MQTT_BROKER_HOST`
+ *   only once `GET /api/v1/health` of the Edge shows `"mqtt": {"enabled": true, "connected": true}`: before the Edge
+ *   subscribes, the broker takes the messages and discards them, and the node does not post them over HTTP. Leave it
  *   empty to send every reading over HTTP only.
  */
 #ifndef ENVIRONMENT_MONITOR_SECRETS_H
@@ -28,8 +30,9 @@ static constexpr const char* DEVICE_ID = "ENV-001";
 /// API key the Edge issued for the node.
 static constexpr const char* DEVICE_API_KEY = "replace-with-the-api-key-of-the-node";
 
-/// Address of the MQTT broker of the station (Edge ADR-0022), usually the address of the Edge; empty for HTTP only.
-static constexpr const char* MQTT_BROKER_HOST = "192.168.1.50";
+/// Address of the MQTT broker of the station (Edge ADR-0022), usually the address of the Edge, for example
+/// "192.168.1.50"; empty for HTTP only. Set it only once the health of the Edge shows `mqtt.connected: true`.
+static constexpr const char* MQTT_BROKER_HOST = "";
 /// Port of the broker, without TLS.
 static constexpr uint16_t MQTT_BROKER_PORT = 1883;
 /// Account the nodes share in the broker.

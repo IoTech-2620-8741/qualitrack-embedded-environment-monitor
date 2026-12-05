@@ -98,6 +98,22 @@ void theNodeWaitsLongerAfterEachFailedConnection() {
     assert(MQTTClient::loopCount == loopsBefore + 1); // A connected node processes the packets of the broker.
 }
 
+/** @brief With an empty broker host, the default of secrets.example.h, the node never tries a broker and posts. */
+void anEmptyBrokerHostKeepsTheNodeOnHttp() {
+    EnvironmentMonitorHarness harness(true, "");
+    MQTTClient::simulateConnectFailure = false;
+    harness.runNetworkServices();
+    harness.calibrateInCleanAir();
+
+    harness.deliverNextReading();
+
+    assert(MQTTClient::connectAttemptCount == 0);
+    assert(!harness.broker().isConnected());
+    assert(MQTTClient::publishCount == 0);
+    assert(HTTPClient::lastUrl == std::string(EDGE_BASE_URL) + "/api/v1/monitoring/environment-readings");
+    assert(!harness.logged("MQTT broker"));
+}
+
 /** @brief Without Wi-Fi the node does not try the broker. */
 void withoutWiFiTheNodeDoesNotTryTheBroker() {
     EnvironmentMonitorHarness harness;
@@ -117,6 +133,7 @@ int main() {
     RUN_TEST(withoutTheBrokerTheReadingIsPosted);
     RUN_TEST(aReadingTheBrokerDoesNotTakeIsPosted);
     RUN_TEST(theNodeWaitsLongerAfterEachFailedConnection);
+    RUN_TEST(anEmptyBrokerHostKeepsTheNodeOnHttp);
     RUN_TEST(withoutWiFiTheNodeDoesNotTryTheBroker);
     return 0;
 }

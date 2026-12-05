@@ -35,6 +35,9 @@ public:
 /** @brief Color shown by the RGB LED of the node. */
 enum class LedColor { Off, Blue, Green, Yellow, Red, Purple, Other };
 
+/** @brief Broker the harness gives the node: `secrets.example.h` leaves `MQTT_BROKER_HOST` empty (HTTP only). */
+constexpr const char* TEST_BROKER_HOST = "broker.test";
+
 /** @brief UTC time of every reading in the tests: 2026-11-13T15:00:00Z. */
 constexpr uint32_t OBSERVATION_TIME = 1794582000u;
 
@@ -76,14 +79,16 @@ public:
     /**
      * @brief Resets the fakes and builds the node as setup() does, with the settings of the sketch.
      * @param lightSensorConnected False to start the node with no BH1750 on the I2C bus.
+     * @param brokerHost Address of the MQTT broker of the node; empty for HTTP only.
      */
-    explicit EnvironmentMonitorHarness(bool lightSensorConnected = true) {
+    explicit EnvironmentMonitorHarness(bool lightSensorConnected = true, const char* brokerHost = TEST_BROKER_HOST) {
         resetFakes();
         fakeAnalogRead[AIR_QUALITY_PIN] = CLEAN_AIR_ANALOG_VALUE;
         setLightSensorConnected(lightSensorConnected);
         wifiDriver = std::make_unique<WiFiConnectivityDriver>(WIFI_SSID, WIFI_PASSWORD);
         edgeClient = std::make_unique<HttpGatewayClient>(*wifiDriver, EDGE_BASE_URL);
-        brokerClient = std::make_unique<EdgeMqttGateway>(*wifiDriver, brokerSocket, readingsKind);
+        brokerClient = std::make_unique<EdgeMqttGateway>(*wifiDriver, brokerSocket, brokerHost, MQTT_BROKER_PORT,
+                                                         readingsKind);
         monitorUnderTest = std::make_unique<TestableEnvironmentMonitor>(*wifiDriver, *edgeClient, *brokerClient);
     }
 

@@ -153,23 +153,28 @@ private:
  * Each record is published with QoS 1 as the JSON body of its REST route plus `kind` and the `api_key` of the node,
  * since MQTT 3.1.1 has no headers. `service()` runs on the network task: it keeps the connection alive and, while the
  * broker is unreachable, tries again 5 seconds after a failure, doubling the wait up to a minute, so the network task
- * keeps posting over HTTP meanwhile. An empty `MQTT_BROKER_HOST` turns the broker off.
+ * keeps posting over HTTP meanwhile. An empty broker host (the default of `MQTT_BROKER_HOST`) turns the broker off.
  */
 class EdgeMqttGateway : public GatewayClient {
 public:
     /// Names the `kind` of a record: the REST route of the Edge whose body the record carries.
     using KindOf = const char* (*)(const TelemetryPackage& package);
 
-    EdgeMqttGateway(ConnectivityDriver& wifiDriver, Client& networkClient, KindOf kindOfRecord)
-        : GatewayClient(wifiDriver, MQTT_BROKER_HOST), kindOf(kindOfRecord) {
+    /**
+     * @param brokerHost Address of the broker, `MQTT_BROKER_HOST`; empty to post every record over HTTP.
+     * @param brokerPort Port of the broker, `MQTT_BROKER_PORT`.
+     */
+    EdgeMqttGateway(ConnectivityDriver& wifiDriver, Client& networkClient, const char* brokerHost, uint16_t brokerPort,
+                    KindOf kindOfRecord)
+        : GatewayClient(wifiDriver, brokerHost), host(brokerHost), port(brokerPort), kindOf(kindOfRecord) {
         snprintf(telemetryTopic, sizeof(telemetryTopic), "%s/nodes/%s/telemetry", MQTT_TOPIC_PREFIX, DEVICE_ID);
         snprintf(commandsTopic, sizeof(commandsTopic), "%s/nodes/%s/commands", MQTT_TOPIC_PREFIX, DEVICE_ID);
-        mqtt.begin(MQTT_BROKER_HOST, MQTT_BROKER_PORT, networkClient);
+        if (isEnabled()) mqtt.begin(host, port, networkClient);
         mqtt.onMessage(onCommand);
     }
 
-    /** @return Whether the node uses a broker: `MQTT_BROKER_HOST` is not empty. */
-    static bool isEnabled() { return MQTT_BROKER_HOST[0] != '\0'; }
+    /** @return Whether the node uses a broker: its host is not empty. */
+    bool isEnabled() const { return host != nullptr && host[0] != '\0'; }
 
     /** @return Whether the broker accepted the node and the connection is open. */
     bool isConnected() override {
@@ -193,12 +198,12 @@ public:
         if (mqtt.connect(DEVICE_ID, MQTT_USERNAME, MQTT_PASSWORD)) {
             nextWait = FIRST_RETRY_DELAY_MS;
             mqtt.subscribe(commandsTopic, QOS_AT_LEAST_ONCE);
-            Serial.printf("[EnvironmentMonitor] Connected to the MQTT broker at %s:%u\n", MQTT_BROKER_HOST,
-                          static_cast<unsigned>(MQTT_BROKER_PORT));
+            Serial.printf("[EnvironmentMonitor] Connected to the MQTT broker at %s:%u\n", host,
+                          static_cast<unsigned>(port));
             return;
         }
         Serial.printf("[EnvironmentMonitor] MQTT broker not reachable at %s:%u (error %d); next try in %lu s\n",
-                      MQTT_BROKER_HOST, static_cast<unsigned>(MQTT_BROKER_PORT), static_cast<int>(mqtt.lastError()),
+                      host, static_cast<unsigned>(port), static_cast<int>(mqtt.lastError()),
                       nextWait / 1000);
         currentWait = nextWait;
         nextWait = std::min(nextWait * 2, MAX_RETRY_DELAY_MS);
@@ -233,6 +238,8 @@ private:
     }
 
     MQTTClient mqtt{MQTT_BUFFER_SIZE};
+    const char* host;
+    uint16_t port;
     KindOf kindOf;
     char telemetryTopic[96]{}, commandsTopic[96]{};
     bool attempted = false;
@@ -763,7 +770,7 @@ void setup() {
     edgeGateway = new HttpGatewayClient(*transportDriver, EDGE_BASE_URL);
     edgeGateway->setAuthorizationHeader(authorizationHeader);
 
-    edgeBroker = new EdgeMqttGateway(*transportDriver, brokerSocket, readingsKind);
+    edgeBroker = new EdgeMqttGateway(*transportDriver, brokerSocket, MQTT_BROKER_HOST, MQTT_BROKER_PORT, readingsKind);
     environmentMonitor = new EnvironmentMonitor(*transportDriver, *edgeGateway, *edgeBroker);
 }
 
