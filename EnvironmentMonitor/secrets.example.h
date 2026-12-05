@@ -9,6 +9,9 @@
  *   environmental device in QualiTrack, and that the Edge registered with
  *   `flask --app app devices register <DEVICE_ID> ENVIRONMENTAL_DEVICE`.
  * - `DEVICE_API_KEY` is the key that command printed once. Never commit a real key.
+ * - `MQTT_USERNAME` and `MQTT_PASSWORD` are the `qualitrack-node` account of the MQTT broker of the station, created with
+ *   `mosquitto_passwd` (Edge README); the node connects with its `DEVICE_ID` as client id. Leave `MQTT_BROKER_HOST`
+ *   empty to send every reading over HTTP only.
  */
 #ifndef ENVIRONMENT_MONITOR_SECRETS_H
 #define ENVIRONMENT_MONITOR_SECRETS_H
@@ -24,6 +27,15 @@ static constexpr const char* EDGE_BASE_URL = "http://192.168.1.50:5000";
 static constexpr const char* DEVICE_ID = "ENV-001";
 /// API key the Edge issued for the node.
 static constexpr const char* DEVICE_API_KEY = "replace-with-the-api-key-of-the-node";
+
+/// Address of the MQTT broker of the station (Edge ADR-0022), usually the address of the Edge; empty for HTTP only.
+static constexpr const char* MQTT_BROKER_HOST = "192.168.1.50";
+/// Port of the broker, without TLS.
+static constexpr uint16_t MQTT_BROKER_PORT = 1883;
+/// Account the nodes share in the broker.
+static constexpr const char* MQTT_USERNAME = "qualitrack-node";
+/// Password of that account. Never commit a real password.
+static constexpr const char* MQTT_PASSWORD = "replace-with-the-password-of-qualitrack-node";
 
 /// POSIX time zone of the clock; the Edge receives UTC times, so UTC is enough.
 static constexpr const char* TIME_ZONE = "UTC0";
