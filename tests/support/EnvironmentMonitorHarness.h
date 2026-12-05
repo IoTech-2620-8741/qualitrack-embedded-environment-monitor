@@ -35,12 +35,15 @@ public:
 /** @brief Color shown by the RGB LED of the node. */
 enum class LedColor { Off, Blue, Green, Yellow, Red, Purple, Other };
 
+/** @brief Broker the harness gives the node: `secrets.example.h` leaves `MQTT_BROKER_HOST` empty (HTTP only). */
+constexpr const char* TEST_BROKER_HOST = "broker.test";
+
 /** @brief UTC time of every reading in the tests: 2026-11-13T15:00:00Z. */
 constexpr uint32_t OBSERVATION_TIME = 1794582000u;
 
 /**
  * @brief Puts every fake back in a known state: time 0, pins low, the BH1750 answering 0 lux, Wi-Fi connected, the Edge
- * answering 200, the clock synchronized at OBSERVATION_TIME and an empty serial log.
+ * answering 200, no MQTT broker reachable, the clock synchronized at OBSERVATION_TIME and an empty serial log.
  */
 inline void resetFakes() {
     fakeMillis = 0;
@@ -52,6 +55,8 @@ inline void resetFakes() {
     fakeNoToneCalled = false;
     Wire = FakeWire(); // The I2C bus of the BH1750, from the framework's fakes.
     HTTPClient::resetMockState();
+    MQTTClient::resetMockState();
+    MQTTClient::simulateConnectFailure = true; // The tests that use the broker make it reachable.
     WiFi.setStatus(WL_CONNECTED);
     Serial.output.clear();
     fakeClockSynchronized = true;
@@ -74,14 +79,17 @@ public:
     /**
      * @brief Resets the fakes and builds the node as setup() does, with the settings of the sketch.
      * @param lightSensorConnected False to start the node with no BH1750 on the I2C bus.
+     * @param brokerHost Address of the MQTT broker of the node; empty for HTTP only.
      */
-    explicit EnvironmentMonitorHarness(bool lightSensorConnected = true) {
+    explicit EnvironmentMonitorHarness(bool lightSensorConnected = true, const char* brokerHost = TEST_BROKER_HOST) {
         resetFakes();
         fakeAnalogRead[AIR_QUALITY_PIN] = CLEAN_AIR_ANALOG_VALUE;
         setLightSensorConnected(lightSensorConnected);
         wifiDriver = std::make_unique<WiFiConnectivityDriver>(WIFI_SSID, WIFI_PASSWORD);
         edgeClient = std::make_unique<HttpGatewayClient>(*wifiDriver, EDGE_BASE_URL);
-        monitorUnderTest = std::make_unique<TestableEnvironmentMonitor>(*wifiDriver, *edgeClient);
+        brokerClient = std::make_unique<EdgeMqttGateway>(*wifiDriver, brokerSocket, brokerHost, MQTT_BROKER_PORT,
+                                                         readingsKind);
+        monitorUnderTest = std::make_unique<TestableEnvironmentMonitor>(*wifiDriver, *edgeClient, *brokerClient);
     }
 
     /**
@@ -182,6 +190,19 @@ public:
         runFakeTask(SAMPLER_TASK_NAME);
     }
 
+    /**
+     * @brief Makes the MQTT broker reachable and runs one pass of the network services, which connects to it.
+     * @runs_on{network}
+     */
+    void connectBroker() {
+        MQTTClient::simulateConnectFailure = false;
+        runNetworkServices();
+        assert(brokerClient->isConnected());
+    }
+
+    /** @return The MQTT gateway of the node. */
+    EdgeMqttGateway& broker() { return *brokerClient; }
+
     /** @return Commands the network task queued and the sampler has not applied yet. */
     size_t pendingCommandCount() const { return findQueue(sizeof(Device::CommandEntry))->items.size(); }
 
@@ -211,6 +232,8 @@ private:
     bool lightSensorPresent = true;                               ///< Whether the BH1750 is on the I2C bus.
     std::unique_ptr<WiFiConnectivityDriver> wifiDriver;           ///< Wi-Fi of the node (fake).
     std::unique_ptr<HttpGatewayClient> edgeClient;                ///< HTTP client of the Edge (fake transport).
+    WiFiClient brokerSocket;                                      ///< TCP connection of the MQTT client (fake).
+    std::unique_ptr<EdgeMqttGateway> brokerClient;                ///< MQTT client of the broker (fake library).
     std::unique_ptr<TestableEnvironmentMonitor> monitorUnderTest; ///< Built last, destroyed first.
 };
 

@@ -20,10 +20,12 @@
  * |       | the intrusion alarm until the PIR stops detecting |
  * | MS14 | Sign-in with the identifier and the API key of the node |
  * | MS15 | Air quality profile read from the Edge every five minutes and applied |
+ * | MQTT | Readings published to the MQTT broker of the station, posted over HTTP when the broker does not take them |
  *
  * Everything comes from the framework (`GasSensor`, `DigitalLightIntensitySensor`, `PassiveInfraredSensor`, `RgbLed`, `Buzzer`,
  * `WiFiConnectivityDriver`, `TimeSynchronizationDriver`, `HttpGatewayClient`). The sketch only adds what the framework
- * asks an application to write: the telemetry package of a reading and the device that reacts to the events.
+ * asks an application to write: the telemetry package of a reading and the device that reacts to the events, and
+ * `EdgeMqttGateway`, because the framework's `MqttGatewayClient` cannot sign in to the broker (see the README).
  *
  * Requirements: ESP32 core 3.x or 4.x, and the libraries Modest-IoT-Nano-Framework 1.3.0 (Arduino Library Manager,
  * with MQTT) and ArduinoJson 7, which reads the profile of the Edge. Copy secrets.example.h as secrets.h with the
@@ -42,6 +44,8 @@
 #include <ModestIoT.h>
 #include <ArduinoJson.h> // The framework writes the readings; ArduinoJson reads the profile.
 #include <HTTPClient.h>
+#include <MQTT.h>
+#include <WiFi.h>
 #include <algorithm>
 #include <cmath>
 #include <ctime>
@@ -71,6 +75,12 @@ static constexpr int LED_BLUE_PIN = 17;
 static constexpr const char* SIGN_IN_ROUTE = "/api/v1/auth/sign-in";
 static constexpr const char* READINGS_ROUTE = "/api/v1/monitoring/environment-readings";
 static constexpr const char* CONFIGURATION_ROUTE = "/api/v1/configurations/";
+//@}
+
+/** @name Topics of the MQTT broker of the station (Edge ADR-0022) */
+//@{
+static constexpr const char* MQTT_TOPIC_PREFIX = "qualitrack";
+static constexpr const char* READINGS_KIND = "environment-readings"; ///< The `kind` of the readings for the Edge.
 //@}
 
 /// The API key of the node as a Bearer token, which the Edge accepts (Edge ADR-0018); set by setup().
@@ -132,11 +142,118 @@ private:
 };
 
 /**
+ * @brief Publishes the records of the node to the MQTT broker of the Edge station (Edge ADR-0022).
+ *
+ * The `MqttGatewayClient` of the framework 1.3.0 cannot be used: it builds its `MQTTClient` with the network client as
+ * the only argument, which the MQTT library takes as the buffer size (the `Client` converts to `bool`, so 0 bytes while
+ * it is not connected), and it connects with a client id only, while the broker refuses clients without a user and
+ * a password. This gateway keeps a 1024-byte `MQTTClient` and connects as `MQTT_USERNAME`, with the `DEVICE_ID` as
+ * client id, which the broker's ACL requires to publish to `qualitrack/nodes/{DEVICE_ID}/telemetry`.
+ *
+ * Each record is published with QoS 1 as the JSON body of its REST route plus `kind` and the `api_key` of the node,
+ * since MQTT 3.1.1 has no headers. `service()` runs on the network task: it keeps the connection alive and, while the
+ * broker is unreachable, tries again 5 seconds after a failure, doubling the wait up to a minute, so the network task
+ * keeps posting over HTTP meanwhile. An empty broker host (the default of `MQTT_BROKER_HOST`) turns the broker off.
+ */
+class EdgeMqttGateway : public GatewayClient {
+public:
+    /// Names the `kind` of a record: the REST route of the Edge whose body the record carries.
+    using KindOf = const char* (*)(const TelemetryPackage& package);
+
+    /**
+     * @param brokerHost Address of the broker, `MQTT_BROKER_HOST`; empty to post every record over HTTP.
+     * @param brokerPort Port of the broker, `MQTT_BROKER_PORT`.
+     */
+    EdgeMqttGateway(ConnectivityDriver& wifiDriver, Client& networkClient, const char* brokerHost, uint16_t brokerPort,
+                    KindOf kindOfRecord)
+        : GatewayClient(wifiDriver, brokerHost), host(brokerHost), port(brokerPort), kindOf(kindOfRecord) {
+        snprintf(telemetryTopic, sizeof(telemetryTopic), "%s/nodes/%s/telemetry", MQTT_TOPIC_PREFIX, DEVICE_ID);
+        snprintf(commandsTopic, sizeof(commandsTopic), "%s/nodes/%s/commands", MQTT_TOPIC_PREFIX, DEVICE_ID);
+        if (isEnabled()) mqtt.begin(host, port, networkClient);
+        mqtt.onMessage(onCommand);
+    }
+
+    /** @return Whether the node uses a broker: its host is not empty. */
+    bool isEnabled() const { return host != nullptr && host[0] != '\0'; }
+
+    /** @return Whether the broker accepted the node and the connection is open. */
+    bool isConnected() override {
+        return isEnabled() && communicationTransportDriver.isConnected() && mqtt.connected();
+    }
+
+    /**
+     * @brief Keeps the connection with the broker: processes its packets, or connects when the wait is over.
+     * @runs_on{network}
+     */
+    void service() override {
+        if (!isEnabled() || !communicationTransportDriver.isConnected()) return;
+        if (mqtt.connected()) {
+            mqtt.loop();
+            return;
+        }
+        const unsigned long now = millis();
+        if (attempted && now - lastAttemptAt < currentWait) return;
+        attempted = true;
+        lastAttemptAt = now;
+        if (mqtt.connect(DEVICE_ID, MQTT_USERNAME, MQTT_PASSWORD)) {
+            nextWait = FIRST_RETRY_DELAY_MS;
+            mqtt.subscribe(commandsTopic, QOS_AT_LEAST_ONCE);
+            Serial.printf("[EnvironmentMonitor] Connected to the MQTT broker at %s:%u\n", host,
+                          static_cast<unsigned>(port));
+            return;
+        }
+        Serial.printf("[EnvironmentMonitor] MQTT broker not reachable at %s:%u (error %d); next try in %lu s\n",
+                      host, static_cast<unsigned>(port), static_cast<int>(mqtt.lastError()),
+                      nextWait / 1000);
+        currentWait = nextWait;
+        nextWait = std::min(nextWait * 2, MAX_RETRY_DELAY_MS);
+    }
+
+    /**
+     * @brief Publishes one record with QoS 1.
+     * @return False when the broker is not connected or did not take the record: the caller posts it over HTTP.
+     * @runs_on{network}
+     */
+    bool sendTelemetryRecord(const TelemetryPackage& package) override {
+        if (!isConnected()) return false;
+        JsonTelemetryWriter writer;
+        writer.field("kind", kindOf(package));
+        writer.field("api_key", DEVICE_API_KEY);
+        package.write(writer);
+        writer.finalize();
+        const char* body = writer.getString();
+        if (writer.hasOverflow() || body[0] == '\0') return false;
+        return mqtt.publish(telemetryTopic, body, static_cast<int>(strlen(body)), false, QOS_AT_LEAST_ONCE);
+    }
+
+private:
+    static constexpr int MQTT_BUFFER_SIZE = 1024;           ///< Larger than the 512 bytes of a record.
+    static constexpr int QOS_AT_LEAST_ONCE = 1;
+    static constexpr unsigned long FIRST_RETRY_DELAY_MS = 5000;
+    static constexpr unsigned long MAX_RETRY_DELAY_MS = 60000;
+
+    /** @brief Commands of the Edge are not used yet: the node reads its profile over HTTP. */
+    static void onCommand(String& topic, String& payload) {
+        Serial.printf("[EnvironmentMonitor] Command on %s not handled: %s\n", topic.c_str(), payload.c_str());
+    }
+
+    MQTTClient mqtt{MQTT_BUFFER_SIZE};
+    const char* host;
+    uint16_t port;
+    KindOf kindOf;
+    char telemetryTopic[96]{}, commandsTopic[96]{};
+    bool attempted = false;
+    unsigned long lastAttemptAt = 0;
+    unsigned long currentWait = 0;                  ///< Wait after the last failed attempt.
+    unsigned long nextWait = FIRST_RETRY_DELAY_MS;  ///< Wait after the next failed attempt.
+};
+
+/**
  * @brief Environment Monitor: reacts on the sampler task to its sensors and talks to the Edge on the network task.
  */
 class EnvironmentMonitor : public Device {
 public:
-    EnvironmentMonitor(WiFiConnectivityDriver& wifiDriver, HttpGatewayClient& edgeGateway)
+    EnvironmentMonitor(WiFiConnectivityDriver& wifiDriver, HttpGatewayClient& edgeGateway, EdgeMqttGateway& edgeBroker)
         : Device(SAMPLER_TICK_IN_MILLISECONDS),
           motionSensor(MOTION_PIN, this),
           airQualitySensor(AIR_QUALITY_PIN, -1, this, GasSensor::OperatingMode::RawMode),
@@ -145,7 +262,8 @@ public:
           alarmBuzzer(BUZZER_PIN, this),
           stateLed(LED_RED_PIN, LED_GREEN_PIN, LED_BLUE_PIN, false, this),
           wifi(wifiDriver),
-          edge(edgeGateway)
+          edge(edgeGateway),
+          broker(edgeBroker)
     {
         snprintf(signInUrl, sizeof(signInUrl), "%s%s", EDGE_BASE_URL, SIGN_IN_ROUTE);
         snprintf(readingsUrl, sizeof(readingsUrl), "%s%s", EDGE_BASE_URL, READINGS_ROUTE);
@@ -238,6 +356,10 @@ protected:
         package->write(writer);
         writer.finalize();
         const char* body = writer.getString();
+        // The broker first (Edge ADR-0022); HTTP while it is unreachable or does not take the reading.
+        const bool brokerWasConnected = broker.isConnected();
+        if (broker.sendTelemetryRecord(*package)) return;
+        if (brokerWasConnected) Serial.println("[EnvironmentMonitor] The MQTT broker did not take the reading; posting it");
         edge.setServiceEndpointUrl(readingsUrl);
         if (edge.sendRequest(HttpGatewayClient::HttpMethod::Post, body)) return;
         const int status = edge.getLastResponseStatusCode();
@@ -248,6 +370,7 @@ protected:
     /** @runs_on{network} */
     void maintainNetworkServices() const override {
         if (!wifi.isConnected()) return;
+        broker.service();
         const unsigned long now = millis();
         if (!TimeSynchronizationDriver::isSynchronized() && due(lastClockAttemptAt, now, CLOCK_SYNC_RETRY_INTERVAL_MS)) {
             // The driver marks the clock as synchronized only inside initialize(), so it is retried.
@@ -321,6 +444,7 @@ private:
     RgbLed stateLed;
     WiFiConnectivityDriver& wifi;
     HttpGatewayClient& edge;
+    EdgeMqttGateway& broker;
     char signInUrl[128]{}, readingsUrl[128]{}, configurationUrl[160]{};
 
     // Sampler task state.
@@ -627,7 +751,12 @@ private:
 
 static WiFiConnectivityDriver* transportDriver = nullptr;
 static HttpGatewayClient* edgeGateway = nullptr;
+static WiFiClient brokerSocket; ///< TCP connection of the MQTT client, apart from the HTTP requests.
+static EdgeMqttGateway* edgeBroker = nullptr;
 static EnvironmentMonitor* environmentMonitor = nullptr;
+
+/** @brief Every record of this node is a reading of the environment. */
+static const char* readingsKind(const TelemetryPackage&) { return READINGS_KIND; }
 
 void setup() {
     Serial.begin(SERIAL_BAUD_RATE);
@@ -641,7 +770,8 @@ void setup() {
     edgeGateway = new HttpGatewayClient(*transportDriver, EDGE_BASE_URL);
     edgeGateway->setAuthorizationHeader(authorizationHeader);
 
-    environmentMonitor = new EnvironmentMonitor(*transportDriver, *edgeGateway);
+    edgeBroker = new EdgeMqttGateway(*transportDriver, brokerSocket, MQTT_BROKER_HOST, MQTT_BROKER_PORT, readingsKind);
+    environmentMonitor = new EnvironmentMonitor(*transportDriver, *edgeGateway, *edgeBroker);
 }
 
 void loop() {
