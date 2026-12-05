@@ -18,6 +18,7 @@ v1.3.0, and it runs on the ESP32 DevKit v1 and in the [Wokwi](https://wokwi.com)
 | MS03 | Show the state of the environment on the RGB LED: blue while calibrating, green NORMAL, yellow WARNING, red CRITICAL, purple sensor fault, blinking red intrusion |
 | MS04 | Beep once when the environment enters WARNING and every two seconds while it is CRITICAL |
 | MS05 | Send the air quality to the Edge API when the state changes and every minute, and the motion on every change |
+| MQTT | Publish the readings to the MQTT broker of the station, and post them over HTTP when the broker does not take them |
 | Light | Read the luminosity of the room (BH1750) as the moving average of its last 10 samples and send it with the air quality |
 | Light | Watch the motion only in the dark: with the lights on the PIR is ignored; in the dark a motion is sent to the Edge and sounds the intrusion alarm |
 | Alarm | Intrusion alarm: while the PIR detects motion in the dark, a fire-truck siren and a blinking red LED |
@@ -48,7 +49,7 @@ The whole node is one sketch, as in the examples of the framework:
 
 | File | Role |
 |------|------|
-| `EnvironmentMonitor.ino` | The node: pins, the `EnvironmentReading` telemetry package and the `EnvironmentMonitor` device |
+| `EnvironmentMonitor.ino` | The node: pins, the `EnvironmentReading` telemetry package, the `EdgeMqttGateway` client of the broker and the `EnvironmentMonitor` device |
 | `secrets.example.h` | Settings of the node; copy it as `secrets.h` (ignored by Git) with the real values |
 | `diagram.json`, `libraries.txt` | Circuit and libraries of the Wokwi project (the Arduino IDE ignores them) |
 | `../wokwi/bh1750.chip.*` | Custom Wokwi chip of the BH1750, which Wokwi does not include (outside the sketch so the Arduino builder does not compile it); the same chip as the Container Monitor |
@@ -57,7 +58,8 @@ The sketch writes only what the framework asks an application to write: `Environ
 with the fields of the Edge) and `EnvironmentMonitor` (a `Device` that reacts to the events of its sensors). The rest
 comes from the framework: `GasSensor`, `DigitalLightIntensitySensor`, `PassiveInfraredSensor`, `RgbLed`, `Buzzer`, `WiFiConnectivityDriver`,
 `TimeSynchronizationDriver` and `HttpGatewayClient`. The configuration read from the Edge on the network task reaches
-the sampler task through `enqueueCommand()`.
+the sampler task through `enqueueCommand()`. `EdgeMqttGateway` (a `GatewayClient`) replaces the `MqttGatewayClient`
+of the framework, which cannot sign in to the broker (see the notes below).
 
 The node classifies a reading with the rule of the cloud: a value above the critical maximum is CRITICAL, above the
 normal maximum WARNING, and NORMAL otherwise, with a 20 ppm margin to leave a state. It sends readings only once its
@@ -106,13 +108,52 @@ Notes on the framework v1.3.0:
   raises a fault either: the device sets it up again with every report of the minute.
 - On the ESP32 the `MODEST_LOG_*` macros go to the ESP-IDF log, which prints nothing at the default debug level, so
   the node writes its messages with `Serial`, as the examples of the framework do.
+- `MqttGatewayClient` cannot reach the broker of the station. Its constructor builds its `MQTTClient` (MQTT library
+  of 256dpi) as `mqttClient(networkClient)`, but that class only takes buffer sizes: the `Client` converts to `bool`
+  and then to the size, so the buffers have 0 bytes while the socket is not connected and no packet fits. It also
+  connects with `connect(clientId)`, and has no way to give a user and a password, which the broker requires. The
+  sketch has its own `EdgeMqttGateway`, a `GatewayClient` with a 1024-byte `MQTTClient` that connects as
+  `MQTT_USERNAME`.
+
+## Readings through the MQTT broker
+
+The Edge station runs an Eclipse Mosquitto broker on port 1883 (Edge ADR-0022). The node connects to it with the
+`qualitrack-node` account (`MQTT_USERNAME`, `MQTT_PASSWORD`) and its `DEVICE_ID` as client id, and publishes each
+reading with QoS 1 to `qualitrack/nodes/{DEVICE_ID}/telemetry`. It also subscribes to
+`qualitrack/nodes/{DEVICE_ID}/commands`, which the Edge does not use yet; a command there is only logged.
+
+The message is the JSON the node posts to the Edge, plus `kind` and the API key of the node, because MQTT 3.1.1 has
+no headers:
+
+```json
+{
+  "kind": "environment-readings",
+  "api_key": "<api key of the node>",
+  "device_id": "ENV-001",
+  "measured_at": "2026-11-13T15:00:00Z",
+  "air_quality": 412.5,
+  "luminosity": 300.0,
+  "profile_version": 3
+}
+```
+
+The broker answers a publish once it holds the message, and keeps the messages for the Edge while the Edge restarts.
+When the broker is unreachable, or does not take a reading, the node posts that reading over HTTP as before, so no
+reading waits for the broker. The node tries the broker again 5 seconds after a failure, and doubles the wait up to a
+minute. The sign-in and the configuration stay on HTTP.
+
+`MQTT_BROKER_HOST` is empty in `secrets.example.h`, so the node posts every reading over HTTP until it is set. Set it
+only once `GET /api/v1/health` of the Edge shows `"mqtt": {"enabled": true, "connected": true}`: the broker answers a
+publish to the node, not the Edge, so before the Edge has subscribed with `MQTT_ENABLED=true` the broker discards the
+messages, and the node does not post them over HTTP.
 
 ## Build with the Arduino IDE
 
 1. Install the ESP32 core (Espressif, 3.x) and, in the Library Manager, `Modest-IoT-Nano-Framework` 1.3.0, which
    also installs MQTT, and ArduinoJson 7, which reads the profile of the Edge (the framework no longer brings it).
 2. Copy `EnvironmentMonitor/secrets.example.h` as `EnvironmentMonitor/secrets.h` and set the Wi-Fi network, the URL
-   of the Edge, the identifier of the node and its API key.
+   of the Edge, the identifier of the node, its API key, and the address and the `qualitrack-node` password of the
+   MQTT broker.
 3. Open `EnvironmentMonitor/EnvironmentMonitor.ino`, choose the board "ESP32 Dev Module" and upload it.
 
 ## Build with arduino-cli
@@ -128,7 +169,8 @@ The same steps from a terminal:
    ```
 
 2. Copy `EnvironmentMonitor/secrets.example.h` as `EnvironmentMonitor/secrets.h` and set the Wi-Fi network, the URL
-   of the Edge, the identifier of the node and its API key.
+   of the Edge, the identifier of the node, its API key, and the address and the `qualitrack-node` password of the
+   MQTT broker.
 
 3. Compile (and add `--upload --port <port>` to flash the board):
 
@@ -168,15 +210,38 @@ What to expect:
 - Move the slider of the BH1750: the luminosity of the readings follows it over about 10 seconds (the average of 10
   samples) and goes with the next reading, at most a minute later.
 - The simulator reaches the internet through `Wokwi-GUEST` but not a local network, so the requests to the Edge fail
-  with status -1 unless the Edge has a public address.
+  with status -1 unless the Edge has a public address, and the node logs that the MQTT broker is not reachable.
 - Keep the browser tab in front: a hidden tab slows the simulation to about 1 % of real time.
+
+### Test the broker with a local Edge
+
+Wokwi for VS Code (and CLion) runs the simulation on the computer, where its private gateway reaches the services of
+that computer at `host.wokwi.internal`. Start the Edge and its broker there (`docker compose up -d` in the Edge
+Service, with the accounts of the broker created as its README tells and `MQTT_ENABLED=true`), wait until
+`http://localhost:5000/api/v1/health` shows `"connected": true` under `mqtt`, register the node in the Edge, and create
+`EnvironmentMonitor/secrets.h` with:
+
+```cpp
+static constexpr const char* EDGE_BASE_URL = "http://host.wokwi.internal:5000";
+static constexpr const char* MQTT_BROKER_HOST = "host.wokwi.internal";
+```
+
+and the API key of the node and the `qualitrack-node` password. Build the firmware as `wokwi.toml` says and start the
+simulation: the serial monitor shows `Connected to the MQTT broker`, and in the Edge station
+
+```bash
+docker compose exec mosquitto mosquitto_sub -u qualitrack-edge -P '<edge password>' -t 'qualitrack/nodes/+/telemetry' -v
+```
+
+prints each reading. Never point the node at a public broker: the messages carry the API key of the node.
 
 ## Tests
 
 The host tests compile the real `EnvironmentMonitor.ino`, unchanged, on a computer, with the classes of the Modest IoT
 Nano Framework v1.3.0 and its host fakes. The framework tests each of its classes alone, so its fakes do not run
 FreeRTOS; `tests/fakes` adds what a whole sketch needs: working queues, tasks and timer, `Serial`, an NTP clock the
-tests control, and an `HTTPClient` whose GET answers the body the test sets. The tests check what the node does from the outside: the LED, the buzzer, the readings it queues and the
+tests control, an `HTTPClient` whose GET answers the body the test sets, and an `MQTTClient` that also connects with
+a user and a password. The tests check what the node does from the outside: the LED, the buzzer, the readings it queues and the
 requests it sends to the Edge.
 
 | Suite | Stories | What it checks |
@@ -185,6 +250,7 @@ requests it sends to the Edge.
 | `tests/EdgeReadings` | MS02, MS05 | JSON of the readings, when they are sent, motion, NTP clock, posting and 401 |
 | `tests/EdgeConfiguration` | MS14, MS15 | Bearer key, sign-in, valid, long and invalid profiles, retry intervals |
 | `tests/LightSensor` | Light | Luminosity in the readings, the 10-sample average, a BH1750 that fails or is missing, and the motion watch |
+| `tests/EdgeMqtt` | MQTT | The account and client id of the node, the topic, QoS, `kind` and API key of a reading, the HTTP fallback, and the wait between connections |
 | `tests/IntrusionAlarm` | Alarm | The siren steps, the blinking red LED, the end with the motion, the lights turned on during it, and the air quality alarm it silences |
 
 Run them from the root of the repository; they need g++ with C++17, git and curl:
@@ -207,7 +273,7 @@ in `X-API-Key`).
 | Endpoint | Use |
 |----------|-----|
 | `POST /api/v1/auth/sign-in` | Check the identifier and the API key of the node |
-| `POST /api/v1/monitoring/environment-readings` | Send the air quality and the luminosity, or the motion, measured at one moment |
+| `POST /api/v1/monitoring/environment-readings` | Send the air quality and the luminosity, or the motion, measured at one moment, when the MQTT broker does not take it |
 | `GET /api/v1/configurations/{deviceId}` | Read the thresholds and the version of the environmental profile |
 
 Example of a reading:
