@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-05
+
 The node publishes its readings to the MQTT broker of the Edge station, which needs the Edge Service with the broker
 (Edge ADR-0022), and posts them over HTTP as before when the broker does not take them. Add the four `MQTT_*`
 settings of `secrets.example.h` to the `secrets.h` of each node, and set `MQTT_BROKER_HOST` only once the Edge is
@@ -18,15 +20,15 @@ connected to its broker.
   id, publishes each reading with QoS 1 to `qualitrack/nodes/{DEVICE_ID}/telemetry` as the JSON of the Edge route plus
   `kind` (`environment-readings`) and its API key, and subscribes to `qualitrack/nodes/{DEVICE_ID}/commands`. While
   the broker is unreachable, or when it does not take a reading, the reading is posted over HTTP; the node tries the
-  broker again after 5 seconds, doubling the wait up to a minute. The sign-in and the configuration stay on HTTP.
+  broker again after 5 seconds, doubling the wait up to a minute. The sign-in and the configuration stay on HTTP (#21).
 - The `MQTT_BROKER_HOST`, `MQTT_BROKER_PORT`, `MQTT_USERNAME` and `MQTT_PASSWORD` settings. `MQTT_BROKER_HOST` is empty in
   `secrets.example.h`, which keeps the node on HTTP only: set it only once `/api/v1/health` of the Edge shows
-  `mqtt.connected: true`, because before the Edge subscribes the broker discards the messages.
+  `mqtt.connected: true`, because before the Edge subscribes the broker discards the messages (#21).
 - Host tests of the readings through the broker (`tests/EdgeMqtt`), with a fake `MQTTClient` that also connects with a
-  user and a password.
+  user and a password (#21).
 - The README explains why the `MqttGatewayClient` of the framework 1.3.0 cannot be used (its `MQTTClient` gets the
   network client as its buffer size, and it connects without a user and a password), the topics and the message, and
-  how to test the node in Wokwi for VS Code against a local Edge and broker.
+  how to test the node in Wokwi for VS Code against a local Edge and broker (#21).
 
 ## [2.0.0] - 2026-12-01
 
